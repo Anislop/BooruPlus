@@ -813,6 +813,34 @@ void main() {
     },
   );
 
+  test('recent searches remember the website they last ran on', () async {
+    final store = MemoryStore()
+      ..selected = Board.safebooru
+      ..settings = const AppSettings(
+        recentSearches: [
+          ['legacy'],
+        ],
+      );
+    final state = AppState(repository: FakeRepo(const [[]]), store: store);
+    await state.initialize();
+    expect(state.recentSearchBoard(['legacy']), isNull);
+
+    await state.search([' Cat ', 'dog']);
+    expect(state.recentSearchBoard(['cat', 'dog']), Board.safebooru);
+    await state.chooseBoard(Board.danbooru);
+    await state.search(['CAT', 'dog']);
+    expect(state.recentSearchBoard(['cat', 'dog']), Board.danbooru);
+    final restored = AppSettings.decode(store.settings.encode());
+    expect(restored.recentSearchBoards, {'cat dog': Board.danbooru});
+
+    await state.togglePinnedSearch(['cat', 'dog']);
+    await state.removeRecentSearch(['cat', 'dog']);
+    expect(state.recentSearchBoard(['cat', 'dog']), Board.danbooru);
+    await state.togglePinnedSearch(['cat', 'dog']);
+    expect(state.recentSearchBoard(['cat', 'dog']), isNull);
+    expect(store.settings.recentSearchBoards, isEmpty);
+  });
+
   test(
     'recent searches discard empty queries and keep the latest 30',
     () async {

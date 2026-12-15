@@ -500,7 +500,9 @@ class _MediaViewerState extends State<MediaViewer> with WidgetsBindingObserver {
         // A slideshow moves on when the video ends instead of looping.
         looping: !_slideshow,
         allowFullScreen: true,
-        allowMuting: true,
+        // Muting lives in the viewer's bottom bar only; Chewie's own button
+        // kept a separate volume that the bar did not follow.
+        allowMuting: false,
         showControls: true,
         showControlsOnInitialize: false,
         showPlayButton: false,

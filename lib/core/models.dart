@@ -1051,6 +1051,7 @@ class AppSettings {
     this.resumeFeed = true,
     this.multiSearchHistory = const [],
     this.recentlyViewedLimit = defaultRecentlyViewedLimit,
+    this.recentSearchBoards = const {},
   });
   final int columns, rows, batchSize;
 
@@ -1259,6 +1260,14 @@ class AppSettings {
   static const minRecentlyViewedLimit = 30;
   static const maxRecentlyViewedLimit = 400;
 
+  /// The website each recent or pinned search last ran on, keyed by
+  /// [recentSearchKey]; searches saved before this was kept have none.
+  final Map<String, Board> recentSearchBoards;
+
+  /// The [recentSearchBoards] key for [query].
+  static String recentSearchKey(List<String> query) =>
+      _normalizedTags(query).join(' ');
+
   /// The [savedSearchMarks] key for [query] on [board].
   static String savedSearchKey(Board board, List<String> query) =>
       '${board.name}|${_normalizedTags(query).join(' ')}';
@@ -1373,6 +1382,10 @@ class AppSettings {
       minRecentlyViewedLimit,
       maxRecentlyViewedLimit,
     ),
+    recentSearchBoards: _normalizedSearchBoards(recentSearchBoards, [
+      ..._normalizedQueries(recentSearches, limit: 30),
+      ..._normalizedQueries(pinnedSearches, limit: 20),
+    ]),
   );
 
   AppSettings copyWith({
@@ -1444,6 +1457,7 @@ class AppSettings {
     bool? resumeFeed,
     List<List<String>>? multiSearchHistory,
     int? recentlyViewedLimit,
+    Map<String, Board>? recentSearchBoards,
   }) => AppSettings(
     columns: columns ?? this.columns,
     rows: rows ?? this.rows,
@@ -1519,6 +1533,7 @@ class AppSettings {
     resumeFeed: resumeFeed ?? this.resumeFeed,
     multiSearchHistory: multiSearchHistory ?? this.multiSearchHistory,
     recentlyViewedLimit: recentlyViewedLimit ?? this.recentlyViewedLimit,
+    recentSearchBoards: recentSearchBoards ?? this.recentSearchBoards,
   ).normalized();
   static const _unset = Object();
 
@@ -1600,6 +1615,10 @@ class AppSettings {
     'resumeFeed': resumeFeed,
     'multiSearchHistory': multiSearchHistory,
     'recentlyViewedLimit': recentlyViewedLimit,
+    'recentSearchBoards': {
+      for (final entry in recentSearchBoards.entries)
+        entry.key: entry.value.name,
+    },
   };
   factory AppSettings.fromMap(Map<dynamic, dynamic> map) => AppSettings(
     columns: _asInt(map['columns'], 3),
@@ -1714,6 +1733,7 @@ class AppSettings {
       map['recentlyViewedLimit'],
       defaultRecentlyViewedLimit,
     ),
+    recentSearchBoards: _searchBoardsFromMap(map['recentSearchBoards']),
   ).normalized();
   String encode() => jsonEncode(toMap());
   factory AppSettings.decode(String value) =>
@@ -1815,6 +1835,37 @@ class AppSettings {
     for (final board in Board.values) {
       final queries = _normalizedQueries(values[board] ?? const []);
       if (queries.isNotEmpty) result[board] = queries;
+    }
+    return Map.unmodifiable(result);
+  }
+
+  static Map<String, Board> _searchBoardsFromMap(dynamic value) {
+    if (value is! Map) return const {};
+    final byName = Board.values.asNameMap();
+    final result = <String, Board>{};
+    for (final entry in value.entries) {
+      final board = byName['${entry.value}'];
+      if (board != null) result['${entry.key}'] = board;
+    }
+    return result;
+  }
+
+  /// [values] for the searches in [queries] only, so an entry leaves with
+  /// its search; retired websites and ones this edition does not offer
+  /// are dropped.
+  static Map<String, Board> _normalizedSearchBoards(
+    Map<String, Board> values,
+    Iterable<List<String>> queries,
+  ) {
+    final result = <String, Board>{};
+    for (final query in queries) {
+      final key = query.join(' ');
+      final board = values[key];
+      if (board != null &&
+          !board.isRetired &&
+          ContentPolicy.current.offers(board)) {
+        result[key] = board;
+      }
     }
     return Map.unmodifiable(result);
   }
@@ -1940,6 +1991,7 @@ class AppSettings {
         other.resumeFeed != resumeFeed ||
         !_sameQueries(other.multiSearchHistory, multiSearchHistory) ||
         other.recentlyViewedLimit != recentlyViewedLimit ||
+        !_sameSearchBoards(other.recentSearchBoards, recentSearchBoards) ||
         !_sameBoardTags(other.boardBlacklists, boardBlacklists) ||
         !_sameBoardQueries(other.boardSavedQueries, boardSavedQueries) ||
         other.blacklist.length != blacklist.length ||
@@ -1987,6 +2039,10 @@ class AppSettings {
         final other = b[entry.key];
         return other != null && _sameTags(entry.value, other);
       });
+
+  static bool _sameSearchBoards(Map<String, Board> a, Map<String, Board> b) =>
+      a.length == b.length &&
+      a.entries.every((entry) => b[entry.key] == entry.value);
 
   static bool _sameBoardQueries(
     Map<Board, List<List<String>>> a,
@@ -2065,6 +2121,11 @@ class AppSettings {
     resumeFeed,
     Object.hashAll(multiSearchHistory.map(Object.hashAll)),
     recentlyViewedLimit,
+    Object.hashAllUnordered(
+      recentSearchBoards.entries.map(
+        (entry) => Object.hash(entry.key, entry.value),
+      ),
+    ),
     Object.hashAll(
       boardHiddenUploaders.entries.map(
         (entry) => Object.hash(entry.key, Object.hashAll(entry.value)),

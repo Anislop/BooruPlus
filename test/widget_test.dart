@@ -844,7 +844,9 @@ void main() {
         },
         recentSearches: [
           ['recent_tag'],
+          ['older_tag'],
         ],
+        recentSearchBoards: {'recent_tag': Board.danbooru},
       );
     final state = AppState(repository: FakeRepo(const [[]]), store: store);
     await state.initialize();
@@ -861,6 +863,29 @@ void main() {
     expect(find.text('Recent searches'), findsOneWidget);
     expect(find.text('recent_tag'), findsOneWidget);
     expect(find.text('saved_tag'), findsNothing);
+    Finder historyEntry(String query) =>
+        find.ancestor(of: find.text(query), matching: find.byType(ListTile));
+    final logo = find.descendant(
+      of: historyEntry('recent_tag'),
+      matching: find.byType(SiteLogo),
+    );
+    expect(logo, findsOneWidget);
+    expect(tester.widget<SiteLogo>(logo).board, Board.danbooru);
+    // Searches recorded before websites were kept show the history icon.
+    expect(
+      find.descendant(
+        of: historyEntry('older_tag'),
+        matching: find.byType(SiteLogo),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: historyEntry('older_tag'),
+        matching: find.byIcon(Icons.history_rounded),
+      ),
+      findsOneWidget,
+    );
     Navigator.of(tester.element(find.text('Recent searches'))).pop();
     await tester.pumpAndSettle();
 

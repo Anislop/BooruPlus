@@ -811,6 +811,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ];
           Widget entry(List<String> query, {required bool isPinned}) {
             final saved = state.isSavedQuery(query);
+            final board = state.recentSearchBoard(query);
             return Dismissible(
               key: ValueKey(
                 'history:${isPinned ? 'pinned' : 'recent'}:${query.join(' ')}',
@@ -833,9 +834,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               },
               child: ListTile(
                 title: Text(query.join(' ')),
-                leading: Icon(
-                  isPinned ? Icons.push_pin_rounded : Icons.history_rounded,
-                ),
+                // The website the search last ran on; searches recorded
+                // before websites were kept show the plain history icon.
+                leading: board == null
+                    ? Icon(
+                        isPinned
+                            ? Icons.push_pin_rounded
+                            : Icons.history_rounded,
+                      )
+                    : Tooltip(
+                        message: board.label,
+                        child: SiteLogo(board, size: 28, colored: true),
+                      ),
                 onTap: () {
                   Navigator.pop(context);
                   _search(query);

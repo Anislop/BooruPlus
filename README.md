@@ -135,7 +135,7 @@ Switch websites from the side menu. Each website keeps its own feed, saved searc
 | Sort | Relevance, popularity, favorites, quality, newest, or oldest, depending on what the website supports. |
 | Date and Rating filters | Narrow results by upload date and by rating (general, sensitive, questionable, explicit) on websites that have ratings. |
 | Saved searches | Bookmark searches per website, or share one list across every website. New-post counts show what arrived since your last visit. |
-| Recent searches | Your search history, with suggestions ranked by how often you use each tag. |
+| Recent searches | Your search history, each with the icon of the website it ran on, and suggestions ranked by how often you use each tag. |
 | Search all sites | Search on all websites at once, you could also hide some. Back returns to the previous search, and it keeps its own recent searches. |
 | Recently viewed | The posts you opened from any website, newest first. Keeps 100 by default (30 to 400 in Settings). |
 | Search guides | In-app syntax help for each website's search features. |

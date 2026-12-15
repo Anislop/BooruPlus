@@ -280,6 +280,10 @@ class AppState extends ChangeNotifier {
   List<List<String>> get recentSearches =>
       List.unmodifiable(_settings.recentSearches);
 
+  /// The website [query] last ran on in the feed, when it was recorded.
+  Board? recentSearchBoard(List<String> query) =>
+      _settings.recentSearchBoards[AppSettings.recentSearchKey(query)];
+
   /// Recent searches made in Search all sites, newest first.
   List<List<String>> get multiSearchHistory =>
       List.unmodifiable(_settings.multiSearchHistory);
@@ -2047,16 +2051,21 @@ class AppState extends ChangeNotifier {
         .toList();
     final searchedTags = _usageTags(value, searched: true);
     if (query.isEmpty && searchedTags.isEmpty) return Future<void>.value();
+    final board = _board;
     return _enqueueSettingsUpdate(() async {
       final counts = {..._settings.searchedTagCounts};
       for (final tag in searchedTags) {
         counts[tag] = (counts[tag] ?? 0) + 1;
       }
+      final boards = _settings.recentSearchBoards;
       final normalized = _settings.copyWith(
         recentSearches: query.isEmpty
             ? _settings.recentSearches
             : [query, ..._settings.recentSearches],
         searchedTagCounts: counts,
+        recentSearchBoards: query.isEmpty || board == null
+            ? boards
+            : {...boards, AppSettings.recentSearchKey(query): board},
       );
       try {
         await _store.saveSettings(normalized);
@@ -2321,6 +2330,7 @@ class AppState extends ChangeNotifier {
             safeModeBlurQuestionable: _settings.safeModeBlurQuestionable,
             pinnedSearches: _settings.pinnedSearches,
             multiSearchHistory: _settings.multiSearchHistory,
+            recentSearchBoards: _settings.recentSearchBoards,
           )
           .normalized();
       await _store.saveSettings(normalized);
