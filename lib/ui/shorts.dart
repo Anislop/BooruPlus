@@ -271,6 +271,10 @@ class _ShortsScreenState extends State<ShortsScreen>
             board: saved.board,
             force: force,
           ),
+          file: () =>
+              widget.state.downloadedFile(saved.post, board: saved.board),
+          onFileFailed: () =>
+              widget.state.forgetDownloadedFile(saved.post, board: saved.board),
         );
         clip.start();
         return clip;
@@ -1341,15 +1345,17 @@ class _ShortsScreenState extends State<ShortsScreen>
   }
 }
 
-/// One video's player. Opens the rendition for [maxQuality] (or the
-/// original), falling back to the original and then the first rendition
-/// when one cannot be played.
+/// One video's player. Opens the downloaded file, or the rendition for
+/// [maxQuality] (or the original), falling back to the original and then the
+/// first rendition when one cannot be played.
 class _Clip {
   _Clip(
     this.saved, {
     required this.maxQuality,
     required this.onChanged,
     required this.streamable,
+    required this.file,
+    required this.onFileFailed,
   });
   final SavedPost saved;
   final int maxQuality;
@@ -1357,6 +1363,11 @@ class _Clip {
 
   /// [AppState.streamablePost] for this clip's post.
   final Future<MediaPost> Function({required bool force}) streamable;
+
+  /// [AppState.downloadedFile] for this clip's post, and what to do when it
+  /// does not open.
+  final String? Function() file;
+  final VoidCallback onFileFailed;
   VideoPlayerController? controller;
   bool failed = false;
   // Whether a failed clip was tried again (when shown, or Try again).
@@ -1387,6 +1398,12 @@ class _Clip {
 
   /// Whether a URL opened (at [at]), or this clip was disposed meanwhile.
   Future<bool> _openFirst({Duration at = Duration.zero}) async {
+    // A file that keeps failing while it plays is streamed instead.
+    final downloaded = _recoveries > 1 ? null : file();
+    if (downloaded != null) {
+      if (await _open(downloaded, at: at)) return true;
+      onFileFailed();
+    }
     final tried = <String>{};
     // Signed Sankaku URLs expire (403); a failed post is looked up once more.
     for (final force in saved.board.isSankakuFamily ? [false, true] : [false]) {
@@ -1413,12 +1430,8 @@ class _Clip {
   /// Whether [url] opened, or this clip was disposed meanwhile.
   Future<bool> _open(String url, {Duration at = Duration.zero}) async {
     if (_disposed) return true;
-    final uri = Uri.tryParse(url);
-    if (url.isEmpty || uri == null) return false;
-    final video = VideoPlayerController.networkUrl(
-      uri,
-      httpHeaders: videoHeaders(saved.board),
-    );
+    if (url.isEmpty || Uri.tryParse(url) == null) return false;
+    final video = videoControllerFor(url, saved.board);
     try {
       await video.initialize();
       if (at > Duration.zero && !_disposed) await video.seekTo(at);

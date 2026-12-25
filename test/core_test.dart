@@ -1600,6 +1600,91 @@ void main() {
     expect(lookups, hasLength(1));
   });
 
+  test('a downloaded post offers its file until that fails to open', () async {
+    SavedPost saved(Board board, int id) =>
+        SavedPost(board: board, post: MediaPost.fromMap(post(id)));
+    final posts = MemoryPostStore();
+    final state = AppState(
+      repository: FakeRepo(const [[]]),
+      store: MemoryStore()..selected = Board.danbooru,
+      postStore: posts,
+      downloads: _RecordingDownloads(),
+    );
+    await state.initialize();
+    final media = saved(Board.danbooru, 1).post;
+    expect(state.downloadedFile(media, board: Board.danbooru), isNull);
+    await state.downloadPost(media, board: Board.danbooru);
+    expect(
+      state.downloadedFile(media, board: Board.danbooru),
+      'content://saved',
+    );
+    // The same ID on another website is another post.
+    expect(state.downloadedFile(media, board: Board.safebooru), isNull);
+
+    // Downloads from earlier sessions match too.
+    final next = AppState(
+      repository: FakeRepo(const [[]]),
+      store: MemoryStore()..selected = Board.danbooru,
+      postStore: posts,
+      downloads: _RecordingDownloads(),
+    );
+    await next.initialize();
+    expect(
+      next.downloadedFile(media, board: Board.danbooru),
+      'content://saved',
+    );
+    next.forgetDownloadedFile(media, board: Board.danbooru);
+    expect(next.downloadedFile(media, board: Board.danbooru), isNull);
+    expect(next.isDownloaded(media, board: Board.danbooru), isTrue);
+    await next.downloadPost(media, board: Board.danbooru);
+    expect(
+      next.downloadedFile(media, board: Board.danbooru),
+      'content://saved',
+    );
+  });
+
+  test('a downloaded Realbooru post needs no page lookup while its file '
+      'opens', () async {
+    const thumb = 'https://realbooru.com/thumbnails/ab/cd/thumbnail_x.jpg';
+    const file = 'https://video-cdn.realbooru.com/images/ab/cd/x.mp4';
+    final listing = {'id': '7', 'url': thumb, 'previewUrl': thumb};
+    final posts = MemoryPostStore();
+    await posts.saveDownloads([
+      DownloadRecord(
+        saved: SavedPost(
+          board: Board.realbooru,
+          post: MediaPost.fromMap({...listing, 'url': file}),
+        ),
+        savedAt: DateTime(2026),
+        location: 'content://saved',
+      ),
+    ]);
+    final lookups = <List<String>>[];
+    final state = AppState(
+      repository: _ScriptedRepo((tags) async {
+        if (!tags.first.startsWith('id:')) return [listing];
+        lookups.add(tags);
+        return [
+          {...listing, 'url': file},
+        ];
+      }),
+      store: MemoryStore()..selected = Board.realbooru,
+      postStore: posts,
+    );
+    await state.initialize();
+    final listed = state.posts.single;
+    final shown = state.displayPost(listed, board: Board.realbooru);
+    expect(shown.isVideo, isTrue);
+    expect(await state.resolveMedia(shown, board: Board.realbooru), isFalse);
+    expect(lookups, isEmpty);
+
+    // Without its file, the post's page is read as usual.
+    state.forgetDownloadedFile(listed, board: Board.realbooru);
+    expect(state.displayPost(listed, board: Board.realbooru).url, thumb);
+    expect(await state.resolveMedia(listed, board: Board.realbooru), isTrue);
+    expect(lookups, hasLength(1));
+  });
+
   test(
     'a Realbooru post whose page cannot be read is not downloaded',
     () async {

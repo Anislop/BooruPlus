@@ -756,6 +756,19 @@ class MediaService {
   static int get recentBytes =>
       _recentBytes.values.fold(0, (sum, size) => sum + size);
 
+  /// The bytes of a downloaded image at [uri], a content URI returned by
+  /// [DownloadService.download]. Fails when the file is gone, unreadable,
+  /// or too large to show.
+  Future<Uint8List> readDownload(String uri) async {
+    final bytes = await channel.invokeMethod<Uint8List>('readDownload', {
+      'uri': uri,
+    });
+    if (bytes == null || bytes.isEmpty) {
+      throw StateError('Downloaded file was empty');
+    }
+    return bytes;
+  }
+
   static void _trimRecent() {
     _recentBytes.removeWhere((key, _) => !_recent.containsKey(key));
     var total = _recentBytes.values.fold(0, (sum, size) => sum + size);
@@ -882,8 +895,9 @@ class DeviceService {
   Future<void> copyImage({required String url, required String name}) =>
       channel.invokeMethod<void>('copyImage', {'url': url, 'name': name});
 
-  /// Saves the frame at [position] of the video at [url] as a JPEG named
-  /// [name] to the download folder; returns where it was saved.
+  /// Saves the frame at [position] of the video at [url] (HTTPS, or a
+  /// downloaded file's content URI) as a JPEG named [name] to the download
+  /// folder; returns where it was saved.
   Future<String> saveFrame({
     required String url,
     required String name,

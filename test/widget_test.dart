@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:booruplus/core/app_state.dart';
 import 'package:booruplus/core/models.dart';
@@ -2210,6 +2211,210 @@ void main() {
     state.dispose();
   });
 
+  testWidgets('viewer plays a downloaded video from its file, streams a '
+      'chosen lower quality, and streams when the file is gone', (
+    tester,
+  ) async {
+    final videos = _FakeVideoPlatform()..install();
+    const file = 'content://media/external/downloads/99';
+    final media = MediaPost.fromMap({
+      'id': 99,
+      'url': 'https://x/video.webm',
+      'previewUrl': '',
+      'height': 1080,
+      'width': 1920,
+      'isVideo': true,
+      'videoVariants': [
+        {'label': '480p', 'url': 'https://x/480.mp4', 'height': 480},
+      ],
+    });
+    final state = await _stateWithDownload(
+      SavedPost(board: Board.e621, post: media),
+      file,
+      // The saved quality preference does not replace the file.
+      settings: const AppSettings(videoQuality: 480),
+    );
+    Future<void> open() async {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: appTheme,
+          home: MediaViewer(post: media, board: Board.e621, state: state),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+    }
+
+    Future<void> choose(String quality) async {
+      await tester.tap(find.byTooltip('Video quality'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(CheckedPopupMenuItem<int>, quality));
+      await tester.pumpAndSettle();
+    }
+
+    await open();
+    expect(videos.created, [file]);
+    await choose('480p');
+    expect(videos.created, [file, 'https://x/480.mp4']);
+    await choose('Original · 1080p');
+    expect(videos.created, [file, 'https://x/480.mp4', file]);
+
+    // Playback fails twice: the file is reopened once, then streamed.
+    videos.fail(2);
+    await tester.pump();
+    await tester.pump();
+    expect(videos.created.last, file);
+    videos.fail(3);
+    await tester.pump();
+    await tester.pump();
+    expect(videos.created.last, 'https://x/video.webm');
+
+    // The file was deleted: online, and not tried again this session.
+    videos.created.clear();
+    videos.failing.add(file);
+    await open();
+    expect(videos.created, [file, 'https://x/video.webm']);
+    expect(find.byKey(const ValueKey('video_retry')), findsNothing);
+    videos.created.clear();
+    await open();
+    expect(videos.created, ['https://x/video.webm']);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    state.dispose();
+  });
+
+  testWidgets('viewer shows a downloaded image from its file, and loads it '
+      'online when the file is gone or damaged', (tester) async {
+    const channel = MethodChannel('booruplus/platform');
+    const file = 'content://media/external/downloads/7';
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final reads = <Object?>[];
+    Uint8List? bytes = _png;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'readDownload') return null;
+      reads.add((call.arguments as Map)['uri']);
+      return bytes ?? (throw PlatformException(code: 'REQUEST_FAILED'));
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final media = MediaPost.fromMap({
+      ...post(7),
+      'url': 'https://x/7.png',
+      'sampleUrl': 'https://x/7-sample.jpg',
+    });
+
+    Future<AppState> open() async {
+      await tester.pumpWidget(const SizedBox());
+      final state = await _stateWithDownload(
+        SavedPost(board: Board.danbooru, post: media),
+        file,
+        settings: const AppSettings(dataSaver: DataSaverMode.always),
+      );
+      addTearDown(state.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: appTheme,
+          home: MediaViewer(post: media, board: Board.danbooru, state: state),
+        ),
+      );
+      // Decoding needs the real event loop.
+      for (var i = 0; i < 5; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      return state;
+    }
+
+    // The original from the device, with nothing loaded and no sample.
+    var state = await open();
+    expect(reads, [file]);
+    expect(
+      networkImageUrls(tester).where((url) => url.startsWith('https://x/')),
+      isEmpty,
+    );
+    final shown = find.descendant(
+      of: find.byType(MediaImage),
+      matching: find.byType(RawImage),
+    );
+    expect(tester.widget<RawImage>(shown).image, isNotNull);
+    expect(find.text('Load original'), findsNothing);
+    expect(state.downloadedFile(media, board: Board.danbooru), file);
+
+    // Deleted, then damaged: the website's image, as without a download.
+    for (final broken in [null, Uint8List.fromList(List.filled(64, 1))]) {
+      bytes = broken;
+      state = await open();
+      expect(networkImageUrls(tester), contains('https://x/7-sample.jpg'));
+      expect(find.text('Load original'), findsOneWidget);
+      expect(state.downloadedFile(media, board: Board.danbooru), isNull);
+      expect(state.isDownloaded(media, board: Board.danbooru), isTrue);
+    }
+    tester.takeException();
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('an image downloaded while it shows is not loaded again', (
+    tester,
+  ) async {
+    Widget image(String? saved) => MaterialApp(
+      home: MediaImage(
+        url: 'https://x/1.jpg',
+        board: Board.danbooru,
+        savedUri: saved,
+      ),
+    );
+    await tester.pumpWidget(image(null));
+    await tester.pumpWidget(image('content://media/external/downloads/1'));
+    expect(networkImageUrls(tester), ['https://x/1.jpg']);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('booruShorts plays a downloaded video from its file, and '
+      'streams it when the file is gone', (tester) async {
+    for (final gone in [false, true]) {
+      const file = 'content://media/external/downloads/1';
+      final videos = _FakeVideoPlatform()..install();
+      if (gone) videos.failing.add(file);
+      final video = {
+        'id': 1,
+        'url': 'https://x/1.mp4',
+        'previewUrl': '',
+        'tags': 'cat',
+        'rating': 'general',
+      };
+      final state = await _stateWithDownload(
+        SavedPost(board: Board.danbooru, post: MediaPost.fromMap(video)),
+        file,
+        repository: FakeRepo([
+          [video],
+        ]),
+        settings: AppSettings(
+          shortsOff: [
+            for (final board in Board.values)
+              if (board != Board.danbooru) board,
+          ],
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: appTheme,
+          home: ShortsScreen(state: state),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(videos.created, [file, if (gone) 'https://x/1.mp4']);
+      expect(videos.plays, isNotEmpty);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      state.dispose();
+    }
+  });
+
   testWidgets('booruShorts reopens a failed video where it was, and offers '
       'Try again when it cannot open', (tester) async {
     final videos = _FakeVideoPlatform()..install();
@@ -2808,6 +3013,33 @@ Map<String, dynamic> post(int id, {List<String> tags = const []}) => {
   'previewUrl': '',
   'tags': tags,
 };
+
+/// An app whose download history holds [saved], written to [location].
+Future<AppState> _stateWithDownload(
+  SavedPost saved,
+  String location, {
+  BoardRepository? repository,
+  AppSettings settings = const AppSettings(),
+}) async {
+  final posts = MemoryPostStore();
+  await posts.saveDownloads([
+    DownloadRecord(saved: saved, savedAt: DateTime(2026), location: location),
+  ]);
+  final state = AppState(
+    repository: repository ?? FakeRepo(const [[]]),
+    store: MemoryStore()
+      ..selected = saved.board
+      ..settings = settings,
+    postStore: posts,
+  );
+  await state.initialize();
+  return state;
+}
+
+/// A 1 x 1 PNG.
+final _png = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+);
 
 /// Answers `id:` lookups with a full-size file for that post.
 class _PageRepo extends FakeRepo {

@@ -70,6 +70,8 @@ class MainActivity : FlutterActivity() {
     // hold every thread and stall a newly selected board's first page.
     private val executor = Executors.newFixedThreadPool(4)
     private val mediaExecutor = Executors.newFixedThreadPool(4)
+    // Downloaded images are read here, never behind network media.
+    private val savedExecutor = Executors.newFixedThreadPool(2)
     // Downloads have their own threads, so a queue of large files never
     // holds back thumbnails; Dart runs at most this many at once.
     private val downloadExecutor = Executors.newFixedThreadPool(4)
@@ -230,6 +232,7 @@ class MainActivity : FlutterActivity() {
                 result.success(null)
             }
             "discardDownload" -> discardDownload(call, result)
+            "readDownload" -> readDownload(call, result)
             "setDownloadsActive" -> setDownloadsActive(call, result)
             "moveToBack" -> result.success(moveTaskToBack(true))
             "setAs" -> setAs(call, result)
@@ -533,7 +536,8 @@ class MainActivity : FlutterActivity() {
      * Saves the video frame at `positionMs` of the video at `url` as a JPEG
      * named `name` to the download folder, like [download]. Redirects are
      * followed first through [openSecureConnection] (HTTPS, public hosts),
-     * and the retriever reads the final URL; it gets [FRAME_TIMEOUT_SECONDS]
+     * and the retriever reads the final URL (or the content URI of a
+     * downloaded file, see [downloadedUri]); it gets [FRAME_TIMEOUT_SECONDS]
      * on a thread of its own, so a stalled video holds up no other media work.
      */
     private fun saveFrame(call: MethodCall, result: MethodChannel.Result) {
@@ -541,25 +545,32 @@ class MainActivity : FlutterActivity() {
         val name = call.argument<String>("name")?.trim()
         val directory = call.argument<String>("directory")
         val position = (call.argument<Number>("positionMs")?.toLong() ?: 0L).coerceAtLeast(0L)
-        if (!secureHttps(url)) { result.error("INVALID_URL", "Only HTTPS videos are allowed", null); return }
+        // A downloaded video plays from its file, and its frame is read there too.
+        val downloaded = downloadedUri(url)
+        if (downloaded == null && !secureHttps(url)) { result.error("INVALID_URL", "Only HTTPS videos are allowed", null); return }
         if (!validFileName(name) || !name!!.endsWith(".jpg")) { result.error("INVALID_NAME", "Invalid file name", null); return }
         if (Build.VERSION.SDK_INT < 29 && directory == null) { result.error("DIRECTORY_REQUIRED", "Choose a download folder in Settings", null); return }
         background(result, mediaExecutor) {
-            val probe = openSecureConnection(url!!) { it.setRequestProperty("Range", "bytes=0-0") }
-            val final = try { probe.url.toString() } finally { probe.disconnect() }
-            val host = URI(final).host
-            val headers = HashMap<String, String>().apply {
-                put("User-Agent", USER_AGENT)
-                when {
-                    isGelbooruHost(host) -> put("Referer", GELBOORU_REFERER)
-                    NozomiApi.isMediaHost(host) -> put("Referer", NozomiApi.REFERER)
-                    RealbooruApi.isMediaHost(host) -> put("Referer", RealbooruApi.REFERER)
+            // The final URL and its headers; null for a downloaded file.
+            val remote = if (downloaded != null) null else {
+                val probe = openSecureConnection(url!!) { it.setRequestProperty("Range", "bytes=0-0") }
+                val final = try { probe.url.toString() } finally { probe.disconnect() }
+                val host = URI(final).host
+                val headers = HashMap<String, String>().apply {
+                    put("User-Agent", USER_AGENT)
+                    when {
+                        isGelbooruHost(host) -> put("Referer", GELBOORU_REFERER)
+                        NozomiApi.isMediaHost(host) -> put("Referer", NozomiApi.REFERER)
+                        RealbooruApi.isMediaHost(host) -> put("Referer", RealbooruApi.REFERER)
+                    }
                 }
+                Pair(final, headers)
             }
             val retriever = MediaMetadataRetriever()
             val grab = FutureTask {
                 try {
-                    retriever.setDataSource(final, headers)
+                    if (remote != null) retriever.setDataSource(remote.first, remote.second)
+                    else retriever.setDataSource(this@MainActivity, downloaded)
                     retriever.getFrameAtTime(position * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
                 } finally { try { retriever.release() } catch (_: Exception) { } }
             }
@@ -1652,6 +1663,27 @@ class MainActivity : FlutterActivity() {
         background(result, downloadExecutor) { deleteTarget(uri, directory); true }
     }
 
+    /** The bytes of a downloaded image, for showing it without loading it again. */
+    private fun readDownload(call: MethodCall, result: MethodChannel.Result) {
+        val uri = downloadedUri(call.argument<String>("uri"))
+        if (uri == null) { result.error("INVALID_URL", "Not a downloaded file", null); return }
+        background(result, savedExecutor) {
+            val input = contentResolver.openInputStream(uri) ?: throw IOException("Cannot open the file")
+            val output = ByteArrayOutputStream(65536)
+            input.use { copyBounded(it, output, MAX_MEDIA_BYTES) }
+            decodableMedia(output.toByteArray())
+        }
+    }
+
+    /**
+     * [value] when it is a content URI [download] can have returned: a
+     * MediaStore item, or a document in a folder the user chose (perhaps not
+     * the current one). Android still checks that this app may read it.
+     */
+    private fun downloadedUri(value: String?): Uri? = value?.let(Uri::parse)?.takeIf {
+        it.scheme == "content" && (it.authority == MediaStore.AUTHORITY || DocumentsContract.isTreeUri(it))
+    }
+
     /** Where a download is being written, sent once before its first bytes. */
     private fun reportTarget(id: Long, uri: Uri) {
         runOnUiThread {
@@ -1900,6 +1932,7 @@ class MainActivity : FlutterActivity() {
         if (hybooruClient.isInitialized()) hybooruClient.value.close()
         executor.shutdownNow()
         mediaExecutor.shutdownNow()
+        savedExecutor.shutdownNow()
         downloadExecutor.shutdownNow()
         // Dart's queue goes with the activity; interrupted downloads keep
         // their partial files and resume when the app opens again.

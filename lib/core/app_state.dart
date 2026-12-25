@@ -153,7 +153,9 @@ class AppState extends ChangeNotifier {
   final Map<String, MediaPost> _resolvedMedia = {};
   final Map<String, Future<bool>> _resolving = {};
   List<DownloadRecord> _downloadRecords = const [];
-  Set<String> _downloadedIds = const {};
+  Map<String, DownloadRecord> _downloadsById = const {};
+  // Downloads whose file could not be opened this session, by identity.
+  final Set<String> _unreadableDownloads = {};
   // Post counts from autocomplete, per website, for the search chips.
   final Map<Board, Map<String, int>> _postCounts = {};
   // When a rate-limited feed may be retried.
@@ -409,7 +411,29 @@ class AppState extends ChangeNotifier {
         : _downloadRecords,
   );
   bool isDownloaded(MediaPost post, {Board? board}) =>
-      _downloadedIds.contains(_identity(post, board));
+      _downloadsById.containsKey(_identity(post, board));
+
+  /// The content URI [post]'s original was downloaded to, for showing it
+  /// without loading it again; null when it is not in the download history
+  /// or [forgetDownloadedFile] was called for it. The file may have been
+  /// moved or deleted since, so callers load the post online when it does
+  /// not open.
+  String? downloadedFile(MediaPost post, {Board? board}) =>
+      _readableDownload(_identity(post, board))?.location;
+
+  DownloadRecord? _readableDownload(String identity) {
+    final record = _downloadsById[identity];
+    return record == null ||
+            record.location.isEmpty ||
+            _unreadableDownloads.contains(identity)
+        ? null
+        : record;
+  }
+
+  /// Stops offering [post]'s downloaded file after it failed to open, until
+  /// the next launch or download. Its history entry stays.
+  void forgetDownloadedFile(MediaPost post, {Board? board}) =>
+      _unreadableDownloads.add(_identity(post, board));
 
   /// When the rate-limited feed can be retried, while its error shows.
   DateTime? get retryAt => _error == null ? null : _retryAt;
@@ -425,7 +449,10 @@ class AppState extends ChangeNotifier {
   SavedPost displayReady(SavedPost post) {
     final authorized = post.authorized(_credentialsByBoard[post.board]);
     if (_needsMedia(authorized)) {
-      final read = _resolvedMedia[authorized.identity];
+      // A downloaded post was read when it was saved, so it needs no lookup.
+      final read =
+          _resolvedMedia[authorized.identity] ??
+          _readableDownload(authorized.identity)?.saved.post;
       if (read == null) return authorized;
       return SavedPost(
         board: authorized.board,
@@ -700,6 +727,7 @@ class AppState extends ChangeNotifier {
       location: location,
     );
     final identity = record.saved.identity;
+    _unreadableDownloads.remove(identity);
     final records = [
       ..._downloadRecords.where((value) => value.saved.identity != identity),
       record,
@@ -2901,7 +2929,9 @@ class AppState extends ChangeNotifier {
 
   void _setDownloads(List<DownloadRecord> value) {
     _downloadRecords = value;
-    _downloadedIds = {for (final record in value) record.saved.identity};
+    _downloadsById = {
+      for (final record in value) record.saved.identity: record,
+    };
   }
 
   static bool _mediaExpired(MediaPost post) {

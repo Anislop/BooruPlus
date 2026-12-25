@@ -206,7 +206,7 @@ Switch websites from the side menu. Each website keeps its own feed, saved searc
 | Favorites | One collection across every website, filterable by website and tag, with sorting, multi-select removal, and batch download. |
 | Hidden posts | Everything you hid, ready to unhide one by one or all at once. |
 | Hidden uploaders | Uploaders whose posts never appear, per website. |
-| Downloads | Saved to `Download/BooruPlus` or a folder you choose, with a file name template. |
+| Downloads | Saved to `Download/BooruPlus` or a folder you choose, with a file name template. Posts you already downloaded open from the saved file instead of loading again. |
 | Download history | Every download in one place. Removing an entry keeps the file. |
 | Favorite when downloading | Optional: downloaded posts are favorited too. |
 | Launcher shortcuts | Long-press the app icon to open favorites or your top saved searches. |

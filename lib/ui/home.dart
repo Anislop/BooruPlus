@@ -3008,6 +3008,8 @@ Future<void> showQuickPostActions(
   QuickActionOverlayController? controller,
   Rect? origin,
 }) async {
+  // Realbooru lists thumbnails only; a downloaded post is already complete.
+  post = state.displayPost(post, board: board);
   final result = Completer<String?>();
   late final OverlayEntry entry;
   final dialogKey = GlobalKey<_QuickActionDialogState>();
@@ -3048,6 +3050,8 @@ Future<void> showQuickPostActions(
           videoUrl: post.isVideo
               ? _peekVideoUrl(post, state.settings.videoQuality)
               : null,
+          savedUri: state.downloadedFile(post, board: board),
+          onSavedError: () => state.forgetDownloadedFile(post, board: board),
           controller: controller,
           origin: origin,
           onResult: complete,
@@ -3087,6 +3091,8 @@ class _QuickActionDialog extends StatefulWidget {
     required this.onResult,
     required this.blur,
     this.videoUrl,
+    this.savedUri,
+    this.onSavedError,
     this.controller,
     this.origin,
   });
@@ -3099,6 +3105,11 @@ class _QuickActionDialog extends StatefulWidget {
   /// Stream to autoplay (muted, looping, no controls) for video posts,
   /// once revealed when [blur] applies; null shows only the poster.
   final String? videoUrl;
+
+  /// The post's downloaded file ([AppState.downloadedFile]), shown instead
+  /// of loading it; [onSavedError] reports one that does not open.
+  final String? savedUri;
+  final VoidCallback? onSavedError;
   final QuickActionOverlayController? controller;
   final Rect? origin;
 
@@ -3145,7 +3156,7 @@ class _QuickActionDialogState extends State<_QuickActionDialog>
   void _startVideoIfAny() {
     final videoUrl = widget.videoUrl;
     if (_video == null && videoUrl != null && videoUrl.isNotEmpty) {
-      _startVideo(videoUrl);
+      _startVideo(widget.savedUri ?? videoUrl);
     }
   }
 
@@ -3161,10 +3172,7 @@ class _QuickActionDialogState extends State<_QuickActionDialog>
   }
 
   Future<void> _startVideo(String url) async {
-    final video = VideoPlayerController.networkUrl(
-      Uri.parse(url),
-      httpHeaders: videoHeaders(widget.board),
-    );
+    final video = videoControllerFor(url, widget.board);
     _video = video;
     bool stale() => !mounted || _closing || !identical(_video, video);
     // The poster stays until frames are actually playing, so the switch
@@ -3182,7 +3190,17 @@ class _QuickActionDialogState extends State<_QuickActionDialog>
     }
 
     try {
-      await video.initialize();
+      try {
+        await video.initialize();
+      } catch (_) {
+        final online = widget.videoUrl;
+        if (stale() || online == null || url == online) rethrow;
+        // The downloaded file is gone or damaged.
+        video.dispose().ignore();
+        widget.onSavedError?.call();
+        await _startVideo(online);
+        return;
+      }
       if (stale()) return;
       await video.setLooping(true);
       // A hold is a quick peek; stay silent until the post is opened.
@@ -3238,6 +3256,8 @@ class _QuickActionDialogState extends State<_QuickActionDialog>
   Widget _media(double width) {
     final post = widget.post;
     final mediaUrl = _quickActionUrl(post);
+    // A video's poster is its preview, not the downloaded file.
+    final saved = post.isVideo ? null : widget.savedUri;
     final cacheWidth = (width * MediaQuery.devicePixelRatioOf(context)).round();
     const broken = Center(child: Icon(Icons.broken_image_outlined));
     // The grid already decoded the thumbnail at this size, so it shows
@@ -3268,10 +3288,13 @@ class _QuickActionDialogState extends State<_QuickActionDialog>
     final Widget media = mediaUrl.isEmpty
         ? const Center(child: Icon(Icons.image_not_supported_outlined))
         : widget.board == Board.gelbooru ||
+              saved != null ||
               MediaImage.fetchesNatively(widget.board, mediaUrl)
         ? MediaImage(
             url: mediaUrl,
             board: widget.board,
+            savedUri: saved,
+            onSavedError: widget.onSavedError,
             fit: BoxFit.contain,
             cacheWidth: cacheWidth,
             errorWidget: widget.board == Board.gelbooru

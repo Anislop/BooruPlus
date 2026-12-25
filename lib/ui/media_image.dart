@@ -27,6 +27,8 @@ class MediaImage extends StatefulWidget {
     super.key,
     required this.url,
     required this.board,
+    this.savedUri,
+    this.onSavedError,
     this.fit = BoxFit.contain,
     this.cacheWidth,
     this.cacheHeight,
@@ -41,6 +43,12 @@ class MediaImage extends StatefulWidget {
 
   final String url;
   final Board board;
+
+  /// The downloaded copy (`AppState.downloadedFile`), shown instead of
+  /// loading [url]. When it cannot be read or decoded, [onSavedError] is
+  /// called and [url] loads as usual.
+  final String? savedUri;
+  final VoidCallback? onSavedError;
   final BoxFit fit;
   final int? cacheWidth;
   final int? cacheHeight;
@@ -95,33 +103,47 @@ class MediaImage extends StatefulWidget {
 }
 
 class _MediaImageState extends State<MediaImage> {
+  // Bytes read from the downloaded copy or fetched natively, started by the
+  // first build that needs them.
   Future<Uint8List>? _mediaFuture;
+  // The downloaded copy in use; null once it failed. One that appears while
+  // the image already shows (it was just downloaded) is left for next time.
+  String? _saved;
 
   bool get _hasUrl => widget.url.trim().isNotEmpty;
   bool get _useNativeFetch =>
       _hasUrl && MediaImage.fetchesNatively(widget.board, widget.url);
+  MediaService get _service => widget.mediaService ?? MediaService();
 
   @override
   void initState() {
     super.initState();
-    _updateFuture();
+    _saved = widget.savedUri;
   }
 
   @override
   void didUpdateWidget(covariant MediaImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url || oldWidget.board != widget.board) {
-      _updateFuture();
-    }
+    if (oldWidget.url == widget.url && oldWidget.board == widget.board) return;
+    // A refreshed link does not change the downloaded copy.
+    if (_saved != null && _saved == widget.savedUri) return;
+    _saved = widget.savedUri;
+    _mediaFuture = null;
   }
 
-  void _updateFuture() {
-    _mediaFuture = _useNativeFetch && _hasUrl
-        ? (widget.mediaService ?? MediaService()).fetchMedia(
-            board: widget.board,
-            url: widget.url,
-          )
-        : null;
+  Future<Uint8List> _readSaved(String uri) {
+    final read = _service.readDownload(uri);
+    read.then<void>((_) {}, onError: (_) => _failSaved(read));
+    return read;
+  }
+
+  void _failSaved(Future<Uint8List> read) {
+    if (!mounted || !identical(read, _mediaFuture)) return;
+    setState(() {
+      _saved = null;
+      _mediaFuture = null;
+    });
+    widget.onSavedError?.call();
   }
 
   ImageProvider _bounded(ImageProvider provider) {
@@ -166,6 +188,28 @@ class _MediaImageState extends State<MediaImage> {
 
   @override
   Widget build(BuildContext context) {
+    final saved = _saved;
+    if (saved != null) {
+      final read = _mediaFuture ??= _readSaved(saved);
+      return FutureBuilder<Uint8List>(
+        // Another copy starts over instead of showing the old bytes.
+        key: ObjectKey(read),
+        future: read,
+        // Reading a file takes a moment at most: no loading indicator.
+        builder: (_, snapshot) => snapshot.hasData
+            ? Image(
+                image: _bounded(MemoryImage(snapshot.data!)),
+                fit: widget.fit,
+                errorBuilder: (_, _, _) {
+                  WidgetsBinding.instance.addPostFrameCallback(
+                    (_) => _failSaved(read),
+                  );
+                  return const SizedBox.shrink();
+                },
+              )
+            : const SizedBox.shrink(),
+      );
+    }
     if (!_hasUrl) return _error();
     if (!_useNativeFetch) {
       return Image(
@@ -178,7 +222,10 @@ class _MediaImageState extends State<MediaImage> {
     }
 
     return FutureBuilder<Uint8List>(
-      future: _mediaFuture,
+      future: _mediaFuture ??= _service.fetchMedia(
+        board: widget.board,
+        url: widget.url,
+      ),
       builder: (_, snapshot) {
         if (snapshot.hasError || !snapshot.hasData) {
           if (snapshot.connectionState == ConnectionState.waiting) {

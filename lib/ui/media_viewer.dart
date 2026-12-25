@@ -102,6 +102,11 @@ class _MediaViewerState extends State<MediaViewer> with WidgetsBindingObserver {
   // The rendition streamed in place of an original this device could not
   // play, if any.
   VideoVariant? _streamFallback;
+  // Whether the current video plays its downloaded file, and whether this
+  // page streams instead (a lower quality was chosen, or the file kept
+  // failing while it played).
+  bool _playsSaved = false;
+  bool _streamOnly = false;
   // Where the video was, so a player that fails after opening (a dropped
   // connection, or Android reclaiming its decoder for another player)
   // reopens there, a few times per page.
@@ -372,6 +377,7 @@ class _MediaViewerState extends State<MediaViewer> with WidgetsBindingObserver {
     _holdVideo = false;
     _videoPosition = Duration.zero;
     _videoRecoveries = 0;
+    _streamOnly = false;
     setState(() {
       _index = index;
       _revealed = false;
@@ -429,6 +435,8 @@ class _MediaViewerState extends State<MediaViewer> with WidgetsBindingObserver {
     // Past the limit, the player's own error message stays.
     if (_videoRecoveries >= 3) return;
     _videoRecoveries++;
+    // The downloaded file is reopened once, then the website's is used.
+    if (_playsSaved && _videoRecoveries > 1) _streamOnly = true;
     final fallback = _streamFallback;
     _disposeVideo();
     setState(() {});
@@ -442,8 +450,10 @@ class _MediaViewerState extends State<MediaViewer> with WidgetsBindingObserver {
   Future<void> _selectQuality(int quality) async {
     _quality = quality;
     widget.state.setVideoQuality(quality);
-    if (_holdVideo) return;
     final target = _post.videoVariantFor(quality)?.quality ?? 0;
+    // The downloaded file is the original.
+    _streamOnly = target != 0;
+    if (_holdVideo) return;
     if (target == _streamQuality && _video != null) return;
     final position = _video?.value.position ?? Duration.zero;
     final playing = _video?.value.isPlaying ?? true;
@@ -461,7 +471,10 @@ class _MediaViewerState extends State<MediaViewer> with WidgetsBindingObserver {
     final generation = ++_videoGeneration;
     final board = _currentBoard;
     var post = _post;
-    if (board.isSankakuFamily) {
+    final file = _streamOnly || fallback != null
+        ? null
+        : widget.state.downloadedFile(post, board: board);
+    if (file == null && board.isSankakuFamily) {
       // Signed Sankaku URLs expire; an expired one answers 403.
       post = await widget.state.streamablePost(
         post,
@@ -470,19 +483,19 @@ class _MediaViewerState extends State<MediaViewer> with WidgetsBindingObserver {
       );
       if (!mounted || generation != _videoGeneration) return;
     }
-    final variant = fallback ?? post.videoVariantFor(_quality);
-    final url = variant?.url ?? mediaUrlOf(post);
+    final variant = file != null
+        ? null
+        : fallback ?? post.videoVariantFor(_quality);
+    final url = file ?? variant?.url ?? mediaUrlOf(post);
     if (url.isEmpty) {
       if (mounted) {
         setState(() => _videoError = 'This video has no playable URL.');
       }
       return;
     }
-    final video = VideoPlayerController.networkUrl(
-      Uri.parse(url),
-      httpHeaders: videoHeaders(board),
-    );
+    final video = videoControllerFor(url, board);
     _video = video;
+    _playsSaved = file != null;
     _streamQuality = variant?.quality ?? 0;
     _streamFallback = fallback;
     bool stale() =>
@@ -547,6 +560,14 @@ class _MediaViewerState extends State<MediaViewer> with WidgetsBindingObserver {
       // it must not gate the fallback below.
       video.dispose().ignore();
       if (!mounted || generation != _videoGeneration) return;
+      if (file != null) {
+        _dropSaved(post, board);
+        // A Realbooru post whose page is read again starts once it arrives.
+        if (_post.isVideo) {
+          await _initializeVideo(startAt: startAt, autoPlay: autoPlay);
+        }
+        return;
+      }
       // A signed URL can be refused before its stated expiry; look the
       // post up once more and retry with whatever URL comes back.
       if (board.isSankakuFamily && !relookup) {
@@ -574,6 +595,15 @@ class _MediaViewerState extends State<MediaViewer> with WidgetsBindingObserver {
       );
       _scheduleSlide();
     }
+  }
+
+  /// Loads [post] online from now on: its downloaded file did not open
+  /// (moved, deleted, or damaged).
+  void _dropSaved(MediaPost post, Board board) {
+    widget.state.forgetDownloadedFile(post, board: board);
+    if (!mounted) return;
+    setState(() {});
+    _resolveMedia(_index);
   }
 
   @override
@@ -814,7 +844,7 @@ class _MediaViewerState extends State<MediaViewer> with WidgetsBindingObserver {
     final base = mediaFileName(
       _currentBoard,
       post,
-      video.dataSource,
+      mediaUrlOf(post),
       template: widget.state.settings.filenameTemplate,
     ).replaceFirst(RegExp(r'\.[^.]*$'), '');
     setState(() => _sharing = true);
@@ -2034,7 +2064,8 @@ class _MediaViewerState extends State<MediaViewer> with WidgetsBindingObserver {
     final board = _boardAt(index);
     final active = index == _index;
     if (post.isVideo) return _videoPage(post, board, active: active);
-    if (mediaUrlOf(post).isEmpty) {
+    final saved = widget.state.downloadedFile(post, board: board);
+    if (mediaUrlOf(post).isEmpty && saved == null) {
       return const Center(
         child: Padding(
           padding: EdgeInsets.all(24),
@@ -2055,9 +2086,15 @@ class _MediaViewerState extends State<MediaViewer> with WidgetsBindingObserver {
           onDoubleTap: widget.state.settings.doubleTapFavorite
               ? () => _doubleTapFavorite(post, board)
               : null,
-          child: _viewerImage(post, board, active: active, sample: sample),
+          child: _viewerImage(
+            post,
+            board,
+            active: active,
+            sample: sample,
+            saved: saved,
+          ),
         ),
-        if (sample && active)
+        if (sample && active && saved == null)
           Positioned(
             left: 12,
             bottom: 12,
@@ -2082,10 +2119,13 @@ class _MediaViewerState extends State<MediaViewer> with WidgetsBindingObserver {
     Board board, {
     required bool active,
     bool sample = false,
+    String? saved,
   }) {
     final image = MediaImage(
-      url: sample ? post.sampleUrl : mediaUrlOf(post),
+      url: sample && saved == null ? post.sampleUrl : mediaUrlOf(post),
       board: board,
+      savedUri: saved,
+      onSavedError: () => _dropSaved(post, board),
       fit: BoxFit.contain,
       // Bounded decoding keeps huge originals under common GPU texture
       // limits and out of multi-hundred-megabyte bitmaps, while leaving
@@ -2298,6 +2338,15 @@ Map<String, String> videoHeaders(Board board) => switch (board) {
   },
   _ => const {},
 };
+
+/// A player for [url]: a website's video, or a downloaded file's content
+/// URI (`AppState.downloadedFile`).
+VideoPlayerController videoControllerFor(String url, Board board) {
+  final uri = Uri.parse(url);
+  return uri.scheme == 'content'
+      ? VideoPlayerController.contentUri(uri)
+      : VideoPlayerController.networkUrl(uri, httpHeaders: videoHeaders(board));
+}
 
 String mediaUrlOf(MediaPost post) {
   final dynamic value = post;
